@@ -110,6 +110,7 @@ def run_forecast_research():
     config = os.environ.get("FORECAST_RESEARCH_CONFIG")
     if not config:
         return {"status": "disabled"}
+    from forecast.jobs import BUDGET_FAILURES
     from forecast.pipeline import supervise
 
     command = [
@@ -129,7 +130,19 @@ def run_forecast_research():
     ]
     with tempfile.TemporaryDirectory(prefix="forecast-research-") as directory:
         log_path = Path(directory) / "worker.log"
-        resources = supervise(command, log_path, seconds=300, rss_bytes=4 * 1024**3)
+        try:
+            resources = supervise(command, log_path, seconds=300, rss_bytes=4 * 1024**3)
+        except Exception:
+            try:
+                with log_path.open(encoding="utf-8") as log:
+                    failure = json.loads(log.read(512))
+                if isinstance(failure, dict) and failure.get("status") == "failed":
+                    reason = failure.get("reason")
+                    if reason in BUDGET_FAILURES:
+                        logger.warning("Forecast research blocked: %s", reason)
+            except (OSError, ValueError):
+                pass  # Retain the original failure; never relay arbitrary output.
+            raise
         report = json.loads(log_path.read_text(encoding="utf-8"))
         from forecast.backups import validate_key
 

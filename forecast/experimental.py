@@ -8,7 +8,7 @@ import os
 
 from forecast.backups import digest, put_verified, read
 from forecast.candidate_cloud import MODEL_PREFIX, PREFIX, validate_emission
-from forecast.jobs import DatabaseSource, check_cost
+from forecast.jobs import DatabaseSource, budget_safe_failure, require_current_budget
 from forecast.storage_artifacts import ArtifactRepository, filenames
 
 DESTINATION = "production/experimental/lightgbm-v1"
@@ -194,8 +194,8 @@ def main():
         )
         repositories.append(ArtifactRepository(client, os.environ[prefix + "BUCKET"]))
     source, source_backup, destination, backup = repositories
-    check_cost(
-        json.loads(read(source, config["cost_prefix"] + f"/{now:%Y-%m}.json")), now
+    require_current_budget(
+        lambda: read(source, config["cost_prefix"] + f"/{now:%Y-%m}.json"), now
     )
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as connection:
         saved = dict(
@@ -240,5 +240,5 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as error:
-        print(json.dumps({"status": "failed", "error_type": type(error).__name__}))
+        print(json.dumps(budget_safe_failure(error)))
         raise SystemExit(1) from None

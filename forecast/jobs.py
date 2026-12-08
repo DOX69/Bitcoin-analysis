@@ -312,19 +312,58 @@ def fresh_weekly(daily, now):
     return weekly
 
 
+BUDGET_FAILURES = ("budget_missing", "budget_unreadable", "budget_invalid", "budget_limit")
+
+
+class BudgetGateError(ValueError):
+    def __init__(self, reason, message=None):
+        super().__init__(message or reason)
+        self.reason = reason
+
+
+def require_current_budget(read_bytes, now):
+    """Require the ledger before touching the database or emitting a forecast."""
+    from botocore.exceptions import ClientError
+
+    try:
+        content = read_bytes()
+    except ClientError as error:
+        code = error.response.get("Error", {}).get("Code")
+        reason = (
+            "budget_missing"
+            if code in ("NoSuchKey", "NotFound", "404")
+            else "budget_unreadable"
+        )
+        raise BudgetGateError(reason) from None
+    try:
+        record = json.loads(content)
+    except ValueError:
+        raise BudgetGateError("budget_invalid") from None
+    check_cost(record, now)
+
+
+def budget_safe_failure(error):
+    result = {"status": "failed", "error_type": type(error).__name__}
+    if isinstance(error, BudgetGateError) and error.reason in BUDGET_FAILURES:
+        result["reason"] = error.reason
+    return result
+
+
 def check_cost(record, now):
-    if record.get("month") != now.strftime("%Y-%m"):
-        raise ValueError("Forecast cost month is absent or stale")
+    if not isinstance(record, dict) or record.get("month") != now.strftime("%Y-%m"):
+        raise BudgetGateError("budget_invalid", "Forecast cost month is absent or stale")
     for key in ("measured_usd", "projected_usd"):
         value = record.get(key)
         if (
-            not isinstance(value, (int, float))
+            type(value) not in (int, float)
             or not math.isfinite(value)
             or value < 0
-            or value >= 5
         ):
-            raise ValueError(
-                "Forecast cost suspension: measured or projected total must be below 5 USD"
+            raise BudgetGateError("budget_invalid", "Forecast cost must be a nonnegative number")
+        if value >= 5:
+            raise BudgetGateError(
+                "budget_limit",
+                "Forecast cost suspension: measured or projected total must be below 5 USD",
             )
 
 
@@ -713,7 +752,7 @@ def main(argv=None):
             return int(result.get("emission") == "failed" or "scoring_error" in result)
     except Exception as error:
         # Database and S3 exception text can contain connection details.
-        print(json.dumps({"status": "failed", "error_type": type(error).__name__}))
+        print(json.dumps(budget_safe_failure(error)))
         return 1
 
 

@@ -338,3 +338,21 @@ def test_main_configures_backup_status_logging_in_fresh_process(level, visible):
         check=True,
     )
     assert ("Forecast backup status: completed" in result.stderr) is visible
+
+
+@pytest.mark.parametrize("reason,logged", [("budget_missing", True), ("secret-message", False)])
+def test_research_worker_logs_only_allowlisted_budget_failures(monkeypatch, caplog, reason, logged):
+    from raw_ingest import orchestrator
+    from forecast import pipeline
+
+    monkeypatch.setenv("FORECAST_RESEARCH_CONFIG", "/config/research.json")
+
+    def supervise(command, log_path, **limits):
+        log_path.write_text(json.dumps({"status": "failed", "reason": reason, "details": "secret-message"}))
+        raise RuntimeError("worker failed")
+
+    monkeypatch.setattr(pipeline, "supervise", supervise)
+    with pytest.raises(RuntimeError, match="worker failed"):
+        orchestrator.run_forecast_research()
+    assert ("Forecast research blocked: budget_missing" in caplog.text) is logged
+    assert "secret-message" not in caplog.text

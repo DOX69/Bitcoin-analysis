@@ -13,7 +13,7 @@ from forecast import benchmark as b
 from forecast import evaluation
 from forecast.artifacts import emit_forecast, save_model, validate_prediction
 from forecast.backups import configured_repositories, digest, put_verified, read
-from forecast.jobs import DatabaseSource, check_cost
+from forecast.jobs import DatabaseSource, budget_safe_failure, require_current_budget
 
 PREFIX = "development/research/lightgbm-v1"
 MODEL_PREFIX = f"{PREFIX}/bundle/model"
@@ -504,11 +504,8 @@ def main():
     process.cpu_affinity(process.cpu_affinity()[:2])
     source, backup = configured_repositories(config)
     now = datetime.now(timezone.utc)
-    check_cost(
-        json.loads(
-            read(source, f"{BUDGET_PREFIX}/budget/{now.strftime('%Y-%m')}.json")
-        ),
-        now,
+    require_current_budget(
+        lambda: read(source, f"{BUDGET_PREFIX}/budget/{now:%Y-%m}.json"), now
     )
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as connection:
         if not connection.execute(
@@ -540,5 +537,5 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as error:
-        print(json.dumps({"status": "failed", "error_type": type(error).__name__}))
+        print(json.dumps(budget_safe_failure(error)))
         raise SystemExit(1) from None

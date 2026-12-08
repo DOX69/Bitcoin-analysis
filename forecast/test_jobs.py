@@ -529,7 +529,11 @@ def test_worker_rejects_stale_cost_before_opening_database(
         lambda *args, **kwargs: pytest.fail("Cost gate must run first"),
     )
     assert jobs.main(["worker", "--config", str(config)]) == 1
-    assert "ValueError" in capsys.readouterr().out
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "failed",
+        "error_type": "BudgetGateError",
+        "reason": "budget_invalid",
+    }
 
 
 def test_job_saves_previous_month_report_once(connection):
@@ -646,3 +650,43 @@ def test_enabled_forecast_prevents_dbt_from_pruning_preinstalled_dependencies(
     )
     orchestrator.run_dbt_build("postgresql://postgres@localhost/bitcoin_test")
     assert "--no-sync" in calls[0]
+
+
+@pytest.mark.parametrize(
+    "code,reason",
+    [("NoSuchKey", "budget_missing"), ("AccessDenied", "budget_unreadable"),
+     ("NoSuchBucket", "budget_unreadable")],
+)
+def test_monthly_ledger_reads_report_only_safe_error_reasons(code, reason):
+    from botocore.exceptions import ClientError
+
+    def read():
+        raise ClientError({"Error": {"Code": code, "Message": "secret-location"}}, "GetObject")
+
+    with pytest.raises(jobs.BudgetGateError) as failure:
+        jobs.require_current_budget(read, MONDAY)
+    assert jobs.budget_safe_failure(failure.value) == {
+        "status": "failed",
+        "error_type": "BudgetGateError",
+        "reason": reason,
+    }
+
+
+@pytest.mark.parametrize(
+    "raw,reason",
+    [
+        (b"malformed", "budget_invalid"),
+        (b"[]", "budget_invalid"),
+        (b'{"month":"2026-08","measured_usd":1,"projected_usd":2}', "budget_invalid"),
+        (b'{"month":"2026-09","measured_usd":true,"projected_usd":2}', "budget_invalid"),
+        (b'{"month":"2026-09","measured_usd":1,"projected_usd":5}', "budget_limit"),
+        (b'{"month":"2026-09","measured_usd":1,"projected_usd":4.99}', None),
+    ],
+)
+def test_monthly_ledger_remains_fail_closed(raw, reason):
+    if reason is None:
+        jobs.require_current_budget(lambda: raw, MONDAY)
+    else:
+        with pytest.raises(jobs.BudgetGateError) as failure:
+            jobs.require_current_budget(lambda: raw, MONDAY)
+        assert jobs.budget_safe_failure(failure.value)["reason"] == reason

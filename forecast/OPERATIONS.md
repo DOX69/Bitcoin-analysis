@@ -28,6 +28,8 @@ Le relevé externe des coûts doit contenir le mois courant, par exemple :
 
 Ces zéros illustrent le format. Ils ne sont pas un relevé réel. `projected_usd` représente le coût forecast total prévu du mois, nouveaux travaux compris. Chaque valeur doit être finie, positive ou nulle et strictement inférieure à 5 USD. Absence, mois périmé ou seuil atteint suspendent les nouveaux travaux avant accès aux données. Le relevé doit compter calculs, essais, reprises, stockage, snapshots, copies indépendantes et transferts, avec rapprochement à la facturation Railway. L'application et PostgreSQL restent actifs. Ce mécanisme applique un relevé fourni par l'exploitation ; il ne collecte pas automatiquement la facture et ne constitue pas une mesure du plafond absolu de 10 USD.
 
+Pour le collecteur et le producteur expérimental, `budget_missing` indique un objet introuvable ; `budget_unreadable` indique un autre refus S3 (vérifier la configuration et les droits). `budget_invalid` indique un relevé illisible ou invalide ; `budget_limit` indique un seuil atteint. Ces arrêts ne changent pas le statut de l’ingestion.
+
 ## Émission et reprise
 
 L'émission vise le lundi UTC. Une seule tentative supplémentaire est possible le mardi. Le verrou PostgreSQL dédié protège l'ensemble du lot ; une contrainte unique conserve chaque tentative par semaine d'origine et jour. Une tentative interrompue reste consommée, même si son statut reste `started`. Après mardi, la semaine est sautée. Changer le modèle actif ne permet pas une seconde émission de la même semaine.
